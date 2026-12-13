@@ -269,3 +269,40 @@ test("parses different limits for RMB share classes in one narrative paragraph",
   assert.equal(parsed.perShareLimits["006075"].amount, 100);
   assert.equal(parsed.perShareLimits["018738"].amount, 2000);
 });
+
+test("classifies interleaved share tables without leaking a single-class limit to other shares", () => {
+  const parsed = parseOfficialNoticeText(`
+    公告送出日期：2026 年 11 月 30 日
+    下属分级基金的基金简称 下属分级基金的交易代码
+    广发纳指 100 ETF 联接（QDII）人民币 A 270042 - - -
+    广发纳指 100 ETF 联接（QDII）人民币 C 006479 - - -
+    广发纳指 100 ETF 联接（QDII）人民币 F 021778 - - -
+    广发纳指 100 ETF 联接（QDII）人民币 T 030959 是 10,000.00
+    广发纳指 100 ETF 联接（QDII）美元 A 000055 - - -
+    广发纳指 100 ETF 联接（QDII）美元 C 006480 - - -
+    本公司决定自 2026 年 12 月 1 日起，本基金 T 类基金份额暂停投资者单日单个基金账户申购合计超过 10,000.00 元的大额业务。
+  `);
+
+  assert.equal(parsed.parsed, true);
+  assert.deepEqual(Object.keys(parsed.perShareLimits), ["030959"]);
+  assert.equal(parsed.perShareLimits["030959"].amount, 10000);
+  assert.equal(parsed.codeShares["000055"].currency, "USD");
+  assert.equal(parsed.codeShares["021778"].shareClass, "F");
+});
+
+test("slices colon-introduced detail rules and ignores classless example sentences", () => {
+  const parsed = parseOfficialNoticeText(`
+    公告送出日期：2026 年 12 月 4 日
+    下属分级基金的基金简称 广发纳指100ETF联接（QDII）人民币A 广发纳指100ETF联接（QDII）人民币C 广发纳指100ETF联接（QDII）人民币F 广发纳指100ETF联接（QDII）人民币T 广发纳指100ETF联接（QDII）美元A 广发纳指100ETF联接（QDII）美元C
+    下属分级基金的交易代码 270042 006479 021778 030959 000055 006480
+    本公司决定自 2026 年 12 月 4 日起恢复本基金 A 类、C 类及 F 类人民币份额的申购业务，并调整业务限额，具体措施如下：
+    本基金 A 类人民币份额、C 类人民币份额调整投资者单日单个基金账户申购业务限额为 5.00 元。即如投资者单日单个基金账户申购本基金该类份额的申请金额大于 5.00 元，则 5.00 元确认成功。
+    本基金 F 类人民币份额调整投资者单日单个基金账户申购业务限额为 2 00.00 元，申请确认规则同上。
+  `);
+
+  assert.equal(parsed.parsed, true);
+  assert.equal(parsed.perShareLimits["270042"].amount, 5);
+  assert.equal(parsed.perShareLimits["006479"].amount, 5);
+  assert.equal(parsed.perShareLimits["021778"].amount, 200);
+  assert.equal(parsed.perShareLimits["030959"], undefined);
+});

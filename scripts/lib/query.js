@@ -7,7 +7,7 @@ const { managerSourceForFund } = require("./manager-notices");
 const { collectFundStatuses, discoverFunds } = require("./sources");
 const { renderMarkdown } = require("./report");
 
-const OFFICIAL_NOTICE_CACHE_VERSION = 11;
+const OFFICIAL_NOTICE_CACHE_VERSION = 12;
 const OFFICIAL_PDF_EVENT_CACHE_SCHEMA_VERSION = 1;
 const SUPPORTS_POSIX_PERMISSIONS = process.platform !== "win32";
 
