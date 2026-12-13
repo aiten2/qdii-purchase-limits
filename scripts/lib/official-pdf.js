@@ -63,22 +63,43 @@ function classifyCodeShares(text, codes) {
   const source = compactText(text);
   const result = Object.fromEntries(codes.map((code) => [code, { currency: "CNY", shareClass: null }]));
   const namesBlock = source.match(/下属(?:分级基金|基金份额)的(?:基金)?简称(.*?)(?:下属(?:分级基金|基金份额)的(?:交易)?代码|下属基金份(?:\d{6}){2,20}额的交易代码)/);
-  if (!namesBlock) return result;
-  const currency = "美元现钞|美元现汇|人民币|美元|美钞|美汇";
-  const labels = namesBlock[1].match(new RegExp(`(?:[A-Z](?:[（(])?(?:${currency})(?:[）)])?|(?:${currency})(?:[（(])?[A-Z](?:[）)])?|美元现钞|美元现汇|美钞|美汇)`, "g")) || [];
-  if (labels.length === codes.length) {
-    labels.forEach((label, index) => {
-      result[codes[index]] = {
-        currency: /美元|美钞|美汇/.test(label) ? "USD" : "CNY",
-        shareClass: (label.match(/[A-Z]/) || [null])[0]
+  if (namesBlock) {
+    const currency = "美元现钞|美元现汇|人民币|美元|美钞|美汇";
+    const labels = namesBlock[1].match(new RegExp(`(?:[A-Z](?:[（(])?(?:${currency})(?:[）)])?|(?:${currency})(?:[（(])?[A-Z](?:[）)])?|美元现钞|美元现汇|美钞|美汇)`, "g")) || [];
+    if (labels.length === codes.length) {
+      labels.forEach((label, index) => {
+        result[codes[index]] = {
+          currency: /美元|美钞|美汇/.test(label) ? "USD" : "CNY",
+          shareClass: (label.match(/[A-Z]/) || [null])[0]
+        };
+      });
+      return result;
+    }
+    const classes = [...namesBlock[1].matchAll(/QDII[）)]?([A-Z])/g)].map((match) => match[1]);
+    if (classes.length === codes.length) {
+      classes.forEach((shareClass, index) => { result[codes[index]].shareClass = shareClass; });
+      return result;
+    }
+  }
+  // Fallback for interleaved share tables where each share name immediately precedes its 6-digit code.
+  codes.forEach((code) => {
+    const idx = source.indexOf(code);
+    if (idx <= 0) return;
+    const rawWindow = source.slice(Math.max(0, idx - 48), idx);
+    const prevCodeIdx = rawWindow.search(/\d{6}(?!.*\d{6})/);
+    const prefix = prevCodeIdx >= 0 ? rawWindow.slice(prevCodeIdx + 6) : rawWindow;
+    const isUsd = /美元|美钞|美汇/.test(prefix);
+    const trailingClass = prefix.match(/(?:人民币|美元现钞|美元现汇|美元|美钞|美汇)([A-Z])$/)
+      || prefix.match(/([A-Z])(?:人民币|美元现钞|美元现汇|美元|美钞|美汇)?$/);
+    if (trailingClass) {
+      result[code] = {
+        currency: isUsd ? "USD" : "CNY",
+        shareClass: trailingClass[1]
       };
-    });
-    return result;
-  }
-  const classes = [...namesBlock[1].matchAll(/QDII[）)]?([A-Z])/g)].map((match) => match[1]);
-  if (classes.length === codes.length) {
-    classes.forEach((shareClass, index) => { result[codes[index]].shareClass = shareClass; });
-  }
+    } else if (isUsd) {
+      result[code].currency = "USD";
+    }
+  });
   return result;
 }
 
@@ -136,28 +157,41 @@ function sentenceRules(text, codes, codeShares, fallbackScope) {
   const hasExplicitChannelRule = sentences.some((sentence) =>
     /直销电子交易平台|直销机构|直销渠道|代销机构/.test(sentence) && amountCandidates(sentence).length
   );
-  const rules = [];
+  const candidates = [];
   sentences.forEach((sentence) => {
     const datedRules = [...sentence.matchAll(/(?:自)?\d{4}年\d{1,2}月\d{1,2}日起/g)];
-    const ruleText = datedRules.length ? sentence.slice(datedRules[datedRules.length - 1].index) : sentence;
+    let ruleText = datedRules.length ? sentence.slice(datedRules[datedRules.length - 1].index) : sentence;
+    const colonDetail = ruleText.match(/具体(?:措施|安排|规则|事项)?如下[:：](.+)$/);
+    if (colonDetail && amountCandidates(colonDetail[1].replace(/元人民币/g, "人民币元")).length) {
+      ruleText = colonDetail[1];
+    }
     const amounts = amountCandidates(ruleText.replace(/元人民币/g, "人民币元"));
     const signatures = unique(amounts.map((item) => `${item.currency}:${item.amount}`));
     if (signatures.length !== 1) return;
     const amount = amounts[0];
     const explicitCodes = extractCodes(ruleText).filter((code) => codes.includes(code));
     const classes = targetClasses(ruleText, amount.currency);
+    const isExampleSentence = /^(?:即)?如(?:个人)?投资者/.test(ruleText) && !explicitCodes.length && !classes.length;
     const selectedCodes = explicitCodes.length ? explicitCodes : codes.filter((code) =>
       codeShares[code].currency === amount.currency
       && (!classes.length || classes.includes(codeShares[code].shareClass))
     );
     if (!selectedCodes.length) return;
     const { scope, channels } = scopeForRuleText(ruleText, fallbackScope, !hasExplicitChannelRule);
-    rules.push({
-      scope,
-      channels,
-      perShareLimits: Object.fromEntries(selectedCodes.map((code) => [code, amount]))
+    candidates.push({
+      isExampleSentence,
+      hasSpecificTarget: Boolean(explicitCodes.length || classes.length),
+      rule: {
+        scope,
+        channels,
+        perShareLimits: Object.fromEntries(selectedCodes.map((code) => [code, amount]))
+      }
     });
   });
+  const hasClassSpecific = candidates.some((item) => item.hasSpecificTarget);
+  const rules = candidates
+    .filter((item) => !(hasClassSpecific && item.isExampleSentence))
+    .map((item) => item.rule);
   const uniqueRules = new Map();
   rules.forEach((rule) => {
     const limits = Object.entries(rule.perShareLimits).map(([code, amount]) => `${code}:${amount.currency}:${amount.amount}`).sort().join("|");
@@ -341,6 +375,7 @@ function parseOfficialNoticeText(text) {
     scope: scope.scope,
     channels: scope.channels,
     shareCodes: codes,
+    codeShares,
     perShareLimits: Object.keys(flattenedLimits).length ? flattenedLimits : perShareLimits,
     limits,
     accountBasis: /单日(?:单个|每个)基金账户/.test(compact)
@@ -488,8 +523,10 @@ async function extractPdfText(buffer) {
 }
 
 module.exports = {
+  classifyCodeShares,
   compareOfficialLimit,
   extractPdfText,
   normalizeText,
-  parseOfficialNoticeText
+  parseOfficialNoticeText,
+  targetClasses
 };

@@ -1,6 +1,6 @@
 const https = require("node:https");
 const { fetchText: fetchPublicText } = require("./sources");
-const { extractPdfText, parseOfficialNoticeText } = require("./official-pdf");
+const { extractPdfText, parseOfficialNoticeText, targetClasses } = require("./official-pdf");
 const { collectManagerSiteNoticeEvents, managerSourceForFund } = require("./manager-notices");
 const { collectAnnouncementIndexNoticeEvents } = require("./announcement-index");
 
@@ -105,6 +105,26 @@ function classifyNoticeTitle(title) {
   return "other";
 }
 
+function resolveStatusTargetCodes(event) {
+  const shareCodes = (event.parsed && event.parsed.shareCodes) || [];
+  const codeShares = (event.parsed && event.parsed.codeShares) || null;
+  if (!codeShares || !event.title) return shareCodes;
+  const title = String(event.title).replace(/\s+/g, "");
+  const wantsUsd = /美元|美钞|美汇/.test(title) && !/人民币/.test(title);
+  const wantsCny = /人民币/.test(title) && !/美元|美钞|美汇/.test(title);
+  const classes = targetClasses(title, wantsUsd ? "USD" : "CNY");
+  if (!classes.length && !wantsUsd && !wantsCny) return shareCodes;
+  const matched = shareCodes.filter((code) => {
+    const meta = codeShares[code];
+    if (!meta) return false;
+    if (wantsUsd && meta.currency !== "USD") return false;
+    if (wantsCny && meta.currency !== "CNY") return false;
+    if (classes.length && !classes.includes(meta.shareClass)) return false;
+    return true;
+  });
+  return matched.length ? matched : shareCodes;
+}
+
 function buildOfficialTimelineNotice(events) {
   const sorted = (events || []).slice().sort((left, right) => {
     const leftDate = left.parsed && left.parsed.effectiveDate || left.date || "";
@@ -119,7 +139,7 @@ function buildOfficialTimelineNotice(events) {
       const status = event.category === "full-suspend" ? "suspended" : "open";
       const rule = { scope: event.parsed.scope || "fund-manager-general", channels: event.parsed.channels || [] };
       const perShareStatuses = {};
-      (event.parsed.shareCodes || []).forEach((code) => {
+      resolveStatusTargetCodes(event).forEach((code) => {
         perShareStatuses[code] = status;
       });
       if (Object.keys(perShareStatuses).length) {
@@ -133,6 +153,21 @@ function buildOfficialTimelineNotice(events) {
           noticeTitle: event.title,
           noticeUrl: event.url
         }));
+      }
+      if (event.category === "resume" && event.parsed.parsed && (event.parsed.limits || []).length) {
+        event.parsed.limits.forEach((limitRule) => {
+          const perShareLimits = Object.assign({}, limitRule.perShareLimits || {});
+          if (!Object.keys(perShareLimits).length) return;
+          limits.push(Object.assign({}, limitRule, {
+            perShareLimits,
+            accountBasis: event.parsed.accountBasis || "unknown",
+            effectiveDate: event.parsed.effectiveDate || event.date,
+            noticeId: event.id,
+            noticeDate: event.date,
+            noticeTitle: event.title,
+            noticeUrl: event.url
+          }));
+        });
       }
       return;
     }

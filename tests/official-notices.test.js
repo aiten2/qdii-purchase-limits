@@ -66,7 +66,7 @@ test("passes the configured concurrency to the announcement collector", async ()
   assert.equal(receivedPdfConcurrency, 2);
   assert.equal(receivedParserVersion, 11);
 });
-const { compareOfficialLimit } = require("../scripts/lib/official-pdf");
+const { compareOfficialLimit, parseOfficialNoticeText } = require("../scripts/lib/official-pdf");
 
 test("classifies limit, full suspension, resume, and holiday notices", () => {
   assert.equal(classifyNoticeTitle("F类基金份额调整大额申购业务限额的公告"), "limit");
@@ -214,4 +214,52 @@ test("a newer full suspension overrides an older general limit for the same shar
   assert.equal(compareOfficialLimit({
     code: "021838", channel: "天天基金公开销售页", status: "limited", limitAmount: 10
   }, timeline.parsed, "2026-07-12T10:00:00+08:00").status, "official-suspended");
+});
+
+test("scopes partial suspend/resume statuses by title and preserves limits on resume notices", () => {
+  const nov30 = parseOfficialNoticeText(`
+    公告送出日期：2026 年 11 月 30 日
+    下属分级基金的基金简称 下属分级基金的交易代码
+    广发纳指 100 ETF 联接（QDII）人民币 A 270042 - - -
+    广发纳指 100 ETF 联接（QDII）人民币 C 006479 - - -
+    广发纳指 100 ETF 联接（QDII）人民币 F 021778 - - -
+    广发纳指 100 ETF 联接（QDII）人民币 T 030959 是 10,000.00
+    广发纳指 100 ETF 联接（QDII）美元 A 000055 - - -
+    广发纳指 100 ETF 联接（QDII）美元 C 006480 - - -
+    本公司决定自 2026 年 12 月 1 日起，本基金 T 类基金份额暂停投资者单日单个基金账户申购合计超过 10,000.00 元的大额业务。
+  `);
+  const dec02 = parseOfficialNoticeText(`
+    公告送出日期：2026 年 12 月 2 日
+    下属分级基金的基金简称 广发纳指100ETF联接（QDII）人民币A 广发纳指100ETF联接（QDII）人民币C 广发纳指100ETF联接（QDII）人民币F 广发纳指100ETF联接（QDII）人民币T 广发纳指100ETF联接（QDII）美元A 广发纳指100ETF联接（QDII）美元C
+    下属分级基金的交易代码 270042 006479 021778 030959 000055 006480
+    自 2026 年 12 月 2 日起暂停 T 类基金份额申购。
+  `);
+  const dec04 = parseOfficialNoticeText(`
+    公告送出日期：2026 年 12 月 4 日
+    下属分级基金的基金简称 广发纳指100ETF联接（QDII）人民币A 广发纳指100ETF联接（QDII）人民币C 广发纳指100ETF联接（QDII）人民币F 广发纳指100ETF联接（QDII）人民币T 广发纳指100ETF联接（QDII）美元A 广发纳指100ETF联接（QDII）美元C
+    下属分级基金的交易代码 270042 006479 021778 030959 000055 006480
+    本公司决定自 2026 年 12 月 4 日起恢复本基金 A 类、C 类及 F 类人民币份额的申购业务，并调整业务限额，具体措施如下：
+    本基金 A 类人民币份额、C 类人民币份额调整投资者单日单个基金账户申购业务限额为 5.00 元。即如投资者单日单个基金账户申购本基金该类份额的申请金额大于 5.00 元，则 5.00 元确认成功。
+    本基金 F 类人民币份额调整投资者单日单个基金账户申购业务限额为 2 00.00 元，申请确认规则同上。
+  `);
+
+  const title30 = "关于广发纳斯达克100ETF联接(QDII)T类基金份额暂停大额申购业务的公告";
+  const title02 = "关于广发纳斯达克100ETF联接(QDII)T类基金份额暂停申购业务的公告";
+  const title04 = "关于广发纳斯达克100ETF联接(QDII)A类、C类及F类人民币份额恢复申购业务的公告";
+  const timeline = buildOfficialTimelineNotice([
+    { id: "AN1", date: "2026-11-30", title: title30, url: "https://example.com/1.pdf", category: classifyNoticeTitle(title30), parsed: nov30 },
+    { id: "AN2", date: "2026-12-02", title: title02, url: "https://example.com/2.pdf", category: classifyNoticeTitle(title02), parsed: dec02 },
+    { id: "AN3", date: "2026-12-04", title: title04, url: "https://example.com/3.pdf", category: classifyNoticeTitle(title04), parsed: dec04 }
+  ]);
+
+  const check = (code) => compareOfficialLimit(
+    { code, channel: "基金公司直销", status: "limited", limitAmount: null },
+    timeline.parsed,
+    "2026-12-13T10:30:00.000Z",
+    "Asia/Shanghai"
+  );
+  assert.equal(check("270042").amount, 5);
+  assert.equal(check("006479").amount, 5);
+  assert.equal(check("021778").amount, 200);
+  assert.equal(check("030959").status, "official-suspended");
 });
